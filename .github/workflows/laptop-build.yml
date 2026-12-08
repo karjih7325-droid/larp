@@ -38,3 +38,16 @@ jobs:
           path: target/release/larp.exe
           retention-days: 30
           if-no-files-found: error
+
+      # The same code with the Tracy profiler client built in (port 8086,
+      # localhost only, gathers nothing until tracy-capture connects).
+      - name: Build Tracy profiling binary
+        run: cargo build --profile tracy -p larp --features tracy
+
+      - name: Upload Tracy larp.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: larp-laptop-tracy-${{ github.sha }}
+          path: target/tracy/larp.exe
+          retention-days: 30
+          if-no-files-found: error
