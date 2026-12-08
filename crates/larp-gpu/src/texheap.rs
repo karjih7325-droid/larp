@@ -9,7 +9,7 @@
 //! is there already asks the kernel for nothing.
 //!
 //! The heaps and their pieces are D3D12 Memory Allocator's (`d3d12ma/`,
-//! built by `build.rs`), behind the functions here: heaps of [`BLOCK`]
+//! built by `build.rs`), behind the functions here: heaps of [`block`]
 //! bytes in two pools of the layer's, by what they may hold
 //! (`d3d12ma/shim.cpp` has why the pools are the layer's and their heaps of
 //! one size), and a piece taken back when the host destroys the texture
@@ -61,9 +61,26 @@ unsafe extern "C" {
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64);
 }
 
-/// The size of a heap of the pools': textures of up to this are cut from
-/// such heaps (the allocator's own default size for its heaps).
-pub(crate) const BLOCK: u64 = 64 << 20;
+/// The size of a heap of the pools' by default: textures of up to this are
+/// cut from such heaps (the allocator's own default size for its heaps).
+const DEFAULT_BLOCK: u64 = 64 << 20;
+
+/// The size of a heap of the pools': [`DEFAULT_BLOCK`], or
+/// `LARP_TEX_HEAP_MB=<n>` (16 to 256 MB, a power of two). A heap goes back
+/// to the system only when it is empty, so the free space left in part-used
+/// heaps grows with their size: a card of 6 GB can give hundreds of MB to
+/// it. Smaller heaps strand less of it, at the cost of more heaps.
+pub(crate) fn block() -> u64 {
+    static BLOCK: OnceLock<u64> = OnceLock::new();
+    *BLOCK.get_or_init(|| parse_block_mb(std::env::var("LARP_TEX_HEAP_MB").ok().as_deref()).unwrap_or(DEFAULT_BLOCK))
+}
+
+/// `LARP_TEX_HEAP_MB`'s value in bytes: a power of two from 16 to 256;
+/// `None` for anything else (the default stands).
+fn parse_block_mb(raw: Option<&str>) -> Option<u64> {
+    let mb: u64 = raw?.trim().parse().ok()?;
+    ((16..=256).contains(&mb) && mb.is_power_of_two()).then_some(mb << 20)
+}
 
 /// The allocator and its pools (the shim's `Heaps`), kept for the run.
 struct Allocator(*mut c_void);
@@ -85,7 +102,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
                     let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, &mut allocator).ok()?;
+                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block(), &mut allocator).ok()?;
                     Ok(Allocator(allocator))
                 })()
             };
@@ -94,7 +111,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     tracing::info!(
                         "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
                          layer's pools, a heap made while the card's budget allows",
-                        BLOCK >> 20
+                        block() >> 20
                     );
                     Some(allocator)
                 }
@@ -120,7 +137,7 @@ pub(crate) fn texture(
     let allocator = allocator(host)?;
     let mut texture = std::ptr::null_mut();
     let (mut bytes, mut how, mut saved) = (0u64, 0u32, 0u64);
-    let grow = crate::cardmem::may_grow(BLOCK);
+    let grow = crate::cardmem::may_grow(block());
     // SAFETY: the allocator and the device are live; `desc` is a whole
     // description the caller holds; the out pointers are ours.
     let made = unsafe {
@@ -188,4 +205,22 @@ pub(crate) fn blocks() -> Option<[u64; 3]> {
         larp_d3d12ma_bytes(allocator.0, &mut all, &mut taken);
     }
     Some([count, pooled, all])
+}
+
+#[cfg(test)]
+mod block_tests {
+    use super::parse_block_mb;
+
+    #[test]
+    fn heap_size_takes_powers_of_two_from_16_to_256_mb_only() {
+        assert_eq!(parse_block_mb(None), None);
+        assert_eq!(parse_block_mb(Some("")), None);
+        assert_eq!(parse_block_mb(Some("abc")), None);
+        assert_eq!(parse_block_mb(Some("8")), None);
+        assert_eq!(parse_block_mb(Some("48")), None);
+        assert_eq!(parse_block_mb(Some("512")), None);
+        assert_eq!(parse_block_mb(Some("16")), Some(16 << 20));
+        assert_eq!(parse_block_mb(Some(" 32 ")), Some(32 << 20));
+        assert_eq!(parse_block_mb(Some("256")), Some(256 << 20));
+    }
 }

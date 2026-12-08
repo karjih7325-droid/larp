@@ -247,11 +247,37 @@ pub(crate) fn may_grow(bytes: u64) -> bool {
 /// counted with the use: a load makes many copies between two looks.
 pub(crate) fn may_place(bytes: u64) -> bool {
     let Some(f) = figures() else { return true };
-    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 10 * 8;
+    let may = f.used + PLACED_SINCE.load(Relaxed) + bytes <= f.budget / 100 * copies_percent();
     if may {
         PLACED_SINCE.fetch_add(bytes, Relaxed);
     }
     may
+}
+
+/// The share of the budget, in percent, under which [`may_place`] lets a
+/// copy of title memory be made in the card's memory: 80, or
+/// `LARP_CARD_COPIES_PERCENT=<0..=100>`. Copies are made as the world loads,
+/// when the card is still nearly empty, and stay there: on a card of 6 GB
+/// they then hold memory the world's textures and targets need later. 0
+/// makes every copy in the PC's memory.
+fn copies_percent() -> u64 {
+    static PERCENT: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *PERCENT.get_or_init(|| {
+        let p = parse_percent(std::env::var("LARP_CARD_COPIES_PERCENT").ok().as_deref()).unwrap_or(80);
+        if p != 80 {
+            tracing::info!(
+                "card memory: copies of title memory on the card only under {p}% of its budget \
+                 (LARP_CARD_COPIES_PERCENT)"
+            );
+        }
+        p
+    })
+}
+
+/// `LARP_CARD_COPIES_PERCENT`'s value: 0 to 100; `None` for anything else.
+fn parse_percent(raw: Option<&str>) -> Option<u64> {
+    let p: u64 = raw?.trim().parse().ok()?;
+    (p <= 100).then_some(p)
 }
 
 /// Whether the host copies of the title's alias pool share memory as the
@@ -333,7 +359,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
     let heaps = crate::texheap::blocks().map_or(String::new(), |[blocks, pooled, all]| {
         format!(
             "; the streamed textures' heaps: {blocks} of {} MB, {} MB in heaps of one texture",
-            mb(crate::texheap::BLOCK),
+            mb(crate::texheap::block()),
             mb(all.saturating_sub(pooled))
         )
     });
@@ -357,4 +383,20 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
         c[PLACED_SMALL],
         mb(c[PLACED_SMALL_SAVED]),
     )
+}
+
+#[cfg(test)]
+mod copies_percent_tests {
+    use super::parse_percent;
+
+    #[test]
+    fn copies_percent_takes_0_to_100_only() {
+        assert_eq!(parse_percent(None), None);
+        assert_eq!(parse_percent(Some("x")), None);
+        assert_eq!(parse_percent(Some("-1")), None);
+        assert_eq!(parse_percent(Some("101")), None);
+        assert_eq!(parse_percent(Some("0")), Some(0));
+        assert_eq!(parse_percent(Some(" 50 ")), Some(50));
+        assert_eq!(parse_percent(Some("100")), Some(100));
+    }
 }

@@ -1,0 +1,40 @@
+name: Laptop build (larp.exe)
+
+# Builds larp.exe from this branch on GitHub's Windows machines and keeps it
+# as a downloadable artifact (Actions tab -> the run -> Artifacts).
+on:
+  push:
+    branches: [laptop-6gb]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build larp.exe
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test the two laptop settings
+        run: |
+          cargo test -p larp-gpu --lib heap_size_takes_powers_of_two_from_16_to_256_mb_only
+          cargo test -p larp-gpu --lib copies_percent_takes_0_to_100_only
+
+      - name: Build release binary
+        run: cargo build --release -p larp
+
+      - name: Upload larp.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: larp-laptop-${{ github.sha }}
+          path: target/release/larp.exe
+          retention-days: 30
+          if-no-files-found: error
